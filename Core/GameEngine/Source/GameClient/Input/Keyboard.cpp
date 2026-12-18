@@ -715,6 +715,7 @@ Keyboard::Keyboard()
 	memset( m_keyStatus, 0, sizeof( m_keyStatus ) );
 	memset( m_keyRepeatTimeMsec, 0, sizeof( m_keyRepeatTimeMsec ) );
 	m_modifiers = KEY_STATE_NONE;
+	m_externalModifiers = KEY_STATE_NONE;
 	m_shift2Key = KEY_NONE;
 
 	memset( m_keyNames, 0, sizeof( m_keyNames ) );
@@ -991,7 +992,8 @@ WideChar Keyboard::translateKey( WideChar keyCode )
 //-------------------------------------------------------------------------------------------------
 Bool Keyboard::isShift()
 {
-		if( m_modifiers & KEY_STATE_LSHIFT || m_modifiers & KEY_STATE_RSHIFT || m_modifiers & KEY_STATE_SHIFT2 )
+	const KeyState modifiers = getModifierFlags();
+		if( modifiers & KEY_STATE_LSHIFT || modifiers & KEY_STATE_RSHIFT || modifiers & KEY_STATE_SHIFT2 )
 		{
 			return TRUE;
 		}
@@ -1003,7 +1005,8 @@ Bool Keyboard::isShift()
 //-------------------------------------------------------------------------------------------------
 Bool Keyboard::isCtrl()
 {
-		if( m_modifiers & KEY_STATE_LCONTROL || m_modifiers & KEY_STATE_RCONTROL )
+	const KeyState modifiers = getModifierFlags();
+		if( modifiers & KEY_STATE_LCONTROL || modifiers & KEY_STATE_RCONTROL )
 		{
 			return TRUE;
 		}
@@ -1015,7 +1018,8 @@ Bool Keyboard::isCtrl()
 //-------------------------------------------------------------------------------------------------
 Bool Keyboard::isAlt()
 {
-	if( m_modifiers & KEY_STATE_LALT || m_modifiers & KEY_STATE_RALT )
+	const KeyState modifiers = getModifierFlags();
+	if( modifiers & KEY_STATE_LALT || modifiers & KEY_STATE_RALT )
 	{
 		return TRUE;
 	}

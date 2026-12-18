@@ -42,6 +42,7 @@ class Display;
 class DisplayStringManager;
 class Drawable;
 class FontLibrary;
+class Gamepad;
 class GameWindowManager;
 class InGameUI;
 class Intro;
@@ -194,6 +195,7 @@ private:
 	virtual TerrainVisual *createTerrainVisual() = 0;			///< Factory for TerrainVisual classes. Called during init to instance TheTerrainVisual
 	virtual Keyboard *createKeyboard() = 0;								///< factory for the keyboard
 	virtual Mouse *createMouse() = 0;											///< factory for the mouse
+	virtual Gamepad *createGamepad() { return nullptr; }		///< factory for the gamepad (optional)
 	virtual SnowManager *createSnowManager() = 0;
 	virtual void setFrameRate(Real msecsPerFrame) = 0;
 

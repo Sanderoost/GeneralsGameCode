@@ -86,6 +86,7 @@ set(GAMEENGINEDEVICE_SRC
     Include/Win32Device/Common/Win32LocalFile.h
     Include/Win32Device/Common/Win32LocalFileSystem.h
     Include/Win32Device/GameClient/Win32DIKeyboard.h
+    Include/Win32Device/GameClient/Win32Gamepad.h
     #Include/Win32Device/GameClient/Win32DIMouse.h
     Include/Win32Device/GameClient/Win32Mouse.h
     Source/MilesAudioDevice/MilesAudioManager.cpp
@@ -185,6 +186,7 @@ set(GAMEENGINEDEVICE_SRC
     Source/Win32Device/Common/Win32LocalFile.cpp
     Source/Win32Device/Common/Win32LocalFileSystem.cpp
     Source/Win32Device/GameClient/Win32DIKeyboard.cpp
+    Source/Win32Device/GameClient/Win32Gamepad.cpp
     #Source/Win32Device/GameClient/Win32DIMouse.cpp
     Source/Win32Device/GameClient/Win32Mouse.cpp
 )

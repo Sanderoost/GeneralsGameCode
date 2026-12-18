@@ -110,7 +110,10 @@ public:
 	Bool isShift();
 	Bool isCtrl();
 	Bool isAlt();
-	KeyState getModifierFlags() { return m_modifiers; }
+	KeyState getModifierFlags() { return (KeyState)(m_modifiers | m_externalModifiers); }
+
+	/// Modifiers held on another input device (e.g. a gamepad trigger), merged into the keyboard modifiers
+	void setExternalModifiers( KeyState modifiers ) { m_externalModifiers = modifiers; }
 
 	// access methods for key data
 	void resetKeys();												///< reset the state of the keys
@@ -138,6 +141,7 @@ protected:
 	void setKeyStateData( KeyDefType key, KeyState data );  ///< set key state
 
 	KeyState m_modifiers;
+	KeyState m_externalModifiers;  ///< modifiers from other devices, see setExternalModifiers()
 	// internal keyboard data members
 	//Bool m_capsState;			// 1 if caps lock is on
 	//Bool m_shiftState;		// 1 if either shift key is pressed

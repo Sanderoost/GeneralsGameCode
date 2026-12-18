@@ -48,6 +48,7 @@
 #include "VideoDevice/Bink/BinkVideoPlayer.h"
 #include "Win32Device/GameClient/Win32DIKeyboard.h"
 #include "Win32Device/GameClient/Win32DIMouse.h"
+#include "Win32Device/GameClient/Win32Gamepad.h"
 #include "Win32Device/GameClient/Win32Mouse.h"
 #include "W3DDevice/GameClient/W3DMouse.h"
 
@@ -91,6 +92,7 @@ protected:
 
 	virtual Keyboard *createKeyboard() override;								///< factory for the keyboard
 	virtual Mouse *createMouse() override;											///< factory for the mouse
+	virtual Gamepad *createGamepad() override { return NEW Win32Gamepad; }	///< factory for the gamepad
 
 	/// factory for creating TheDisplay
 	virtual Display *createGameDisplay() override { return NEW W3DDisplay; }

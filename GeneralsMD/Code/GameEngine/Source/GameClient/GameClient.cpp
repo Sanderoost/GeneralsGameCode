@@ -66,6 +66,7 @@
 #include "GameClient/IMEManager.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/Intro.h"
+#include "GameClient/Gamepad.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/LanguageFilter.h"
 #include "GameClient/LookAtXlat.h"
@@ -120,6 +121,10 @@ GameClient::GameClient()
 //-------------------------------------------------------------------------------------------------
 GameClient::~GameClient()
 {
+	// TheSuperHackers @feature Gamepad support. Destroy first, it uses display strings and the mouse.
+	delete TheGamepad;
+	TheGamepad = nullptr;
+
 #ifdef PERF_TIMERS
 	delete TheGraphDraw;
 	TheGraphDraw = nullptr;
@@ -316,6 +321,14 @@ void GameClient::init()
 	TheMouse->initCursorResources();
  	TheMouse->setName("TheMouse");
 
+	// TheSuperHackers @feature Gamepad support (drives the game through the mouse event buffer)
+	TheGamepad = TheGlobalData->m_headless ? nullptr : createGamepad();
+	if( TheGamepad )
+	{
+		TheGamepad->init();
+		TheGamepad->setName("TheGamepad");
+	}
+
 	// instantiate the display
 	TheDisplay = createGameDisplay();
 	if( TheDisplay ) {
@@ -451,6 +464,9 @@ void GameClient::reset()
 	// need to reset the in game UI to clear drawables before they are destroyed
 	TheInGameUI->reset();
 
+	if( TheGamepad )
+		TheGamepad->reset();
+
 	// destroy all Drawables
 	for( Drawable *draw = m_drawableList, *nextDraw = nullptr; draw; draw = nextDraw )
 	{
@@ -551,6 +567,12 @@ void GameClient::update()
 		TheKeyboard->UPDATE();
 		TheKeyboard->createStreamMessages();
 
+	}
+
+	// update the gamepad, after the keyboard and before the mouse: it feeds the mouse event buffer
+	if( TheGamepad )
+	{
+		TheGamepad->UPDATE();
 	}
 
 	// Update the Eva stuff
@@ -741,6 +763,12 @@ void GameClient::draw()
 	if (m_intro != nullptr)
 	{
 		m_intro->draw();
+	}
+
+	// gamepad overlays (radial menus, paint select circle), drawn under the mouse cursor
+	if (TheGamepad)
+	{
+		TheGamepad->DRAW();
 	}
 }
 
