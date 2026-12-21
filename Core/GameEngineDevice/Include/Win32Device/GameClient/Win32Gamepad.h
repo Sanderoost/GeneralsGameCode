@@ -21,24 +21,28 @@
 // XInput gamepad support with a console style control scheme inspired by
 // Red Alert 3 on Xbox 360 / PS3:
 //
-//   Left stick ........ cursor (slows down over units), pans the camera at the screen edge
-//   Right stick ....... pan camera
-//   LT + right stick .. zoom (up/down) and rotate (left/right)
+//   Left stick ........ moves the camera, the reticle stays in the middle of the screen
+//                       (slows down over units). With CenteredCursor = 0: free cursor.
+//   Right stick ....... zoom (up/down) and rotate (left/right)
 //   A ................. select / context command (tap), select all of type (double tap),
 //                       paint select circle (hold)
 //   B ................. cancel / deselect (right click)
 //   X ................. attack move
 //   Y ................. select all units on screen (tap), all units on map (hold)
-//   RB ................ command wheel (everything on the command bar of the selection)
-//   LB ................ generals powers wheel
+//   RT (hold) ......... command wheel (everything on the command bar of the selection),
+//                       point with a stick, release to execute
+//   LB (hold) ......... generals powers wheel
 //   D-pad ............. control groups 1-4 (tap = select, tap twice = jump to group)
-//   RT + D-pad ........ assign control group,   LT + D-pad: add selection to group
+//   RB + D-pad ........ assign control group,   LT + D-pad: add selection to group
 //   LT (held) ......... add to selection (like shift)
-//   RT (held) ......... force attack (like ctrl)
+//   RB (held) ......... force attack (like ctrl)
 //   L3 ................ next idle worker
 //   R3 ................ center camera on selection (LT + R3: reset camera)
 //   Back / View ....... jump to command center
 //   Start / Menu ...... options menu
+//
+// Menus: left stick / d-pad jump between buttons, A = click, B = back, right stick = free
+// cursor, LT / RT = scroll lists.
 //
 // Optional tuning is read from GamepadSettings.ini in the game folder.
 //
@@ -97,7 +101,7 @@ private:
 		Real zoomSpeed;							///< multiplier
 		Real rotateSpeed;						///< multiplier
 		Bool invertZoom;
-		Bool centeredCursor;				///< TRUE: cursor fixed in the middle, left stick moves the camera
+		Bool centeredCursor;				///< TRUE (default): reticle fixed in the middle, left stick moves the camera
 		Bool rumble;
 		UnsignedInt holdTimeMs;			///< tap vs hold
 		Real paintRadiusMin;				///< fraction of screen height
@@ -119,7 +123,13 @@ private:
 		PHASE_RAW						///< mirrored 1:1 as a mouse button (menus, GUI, placement)
 	};
 
-	enum { MAX_RADIAL_ITEMS = 24 };
+	enum { MAX_RADIAL_ITEMS = 24, MAX_NAV_TARGETS = 128 };
+
+	struct NavTarget
+	{
+		GameWindow *window;
+		Int x, y, width, height;
+	};
 
 	struct RadialItem
 	{
@@ -156,10 +166,20 @@ private:
 	void clampCursor( Bool inGame );
 
 	// per frame input handling
-	void updateCursorAndCamera( Real dt, Bool inGame );
+	void updateCursorAndCamera( Real dt );
 	void updateModifiers( Bool inGame );
 	void updateLeftButton( UnsignedInt now, Real dt, Bool inGame );
-	void updateButtons( UnsignedInt now, Bool inGame );
+	void updateButtons( UnsignedInt now );
+
+	// menu navigation
+	void updateMenu( UnsignedInt now, Real dt );
+	void collectNavTargets();
+	void visitNavWindow( GameWindow *window );
+	Int findNavTargetUnderCursor() const;
+	void moveCursorToNavTarget( Int index );
+	void snapToFirstNavTarget();
+	void navigateMenu( Int dir );
+	GameWindow *findBackButton();
 	void releaseEverything();
 
 	// camera
@@ -182,6 +202,8 @@ private:
 	void clickButtonWindow( GameWindow *window );
 	void drawRadial();
 	void drawPaintCircle();
+	void drawReticle();
+	void drawMenuPointer();
 	void ensureDisplayStrings();
 
 	//---------------------------------------------------------------------------
@@ -227,15 +249,22 @@ private:
 
 	// radial
 	RadialType m_radialType;
-	WORD m_radialButton;
+	WORD m_radialButton;						///< button that holds the wheel open, 0 = right trigger
 	UnsignedInt m_radialOpenTime;
-	Bool m_radialSticky;
 	Int m_radialHighlight;
 	Int m_numRadialItems;
 	RadialItem m_radialItems[ MAX_RADIAL_ITEMS ];
 
 	// menus
 	Real m_wheelAccum;
+	Bool m_usingGamepad;						///< the controller is the active pointing device (not the mouse)
+	NavTarget m_nav[ MAX_NAV_TARGETS ];
+	Int m_numNav;
+	Int m_navDir;
+	UnsignedInt m_navRepeatTime;
+	UnsignedInt m_navNextCollect;
+	UnsignedInt m_navSignature;
+	UnsignedInt m_scrollRepeatTime;
 
 	// text
 	DisplayString *m_labelString;

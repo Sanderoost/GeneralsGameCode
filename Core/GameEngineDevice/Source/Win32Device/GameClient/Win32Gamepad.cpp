@@ -267,6 +267,50 @@ namespace
 	}
 
 	//---------------------------------------------------------------------------
+	/** Scanline fill of a small polygon with horizontal lines */
+	void fillPolygon( const Real *px, const Real *py, Int count, Color color )
+	{
+		Real minY = py[ 0 ];
+		Real maxY = py[ 0 ];
+		for( Int i = 1; i < count; ++i )
+		{
+			if( py[ i ] < minY ) minY = py[ i ];
+			if( py[ i ] > maxY ) maxY = py[ i ];
+		}
+
+		for( Int y = (Int)ceil( minY ); y <= (Int)floor( maxY ); ++y )
+		{
+			const Real fy = (Real)y + 0.5f;
+			Real xs[ 16 ];
+			Int hits = 0;
+			for( Int e = 0; e < count && hits < 16; ++e )
+			{
+				const Int f = ( e + 1 ) % count;
+				const Real y0 = py[ e ];
+				const Real y1 = py[ f ];
+				if( ( y0 <= fy && y1 > fy ) || ( y1 <= fy && y0 > fy ) )
+					xs[ hits++ ] = px[ e ] + ( fy - y0 ) * ( px[ f ] - px[ e ] ) / ( y1 - y0 );
+			}
+
+			// insertion sort, there are only a few crossings
+			for( Int a = 1; a < hits; ++a )
+			{
+				const Real v = xs[ a ];
+				Int b = a - 1;
+				while( b >= 0 && xs[ b ] > v )
+				{
+					xs[ b + 1 ] = xs[ b ];
+					--b;
+				}
+				xs[ b + 1 ] = v;
+			}
+
+			for( Int k = 0; k + 1 < hits; k += 2 )
+				TheDisplay->drawLine( (Int)xs[ k ], y, (Int)( xs[ k + 1 ] + 0.5f ), y, 1.0f, color );
+		}
+	}
+
+	//---------------------------------------------------------------------------
 	void trimLine( char *s )
 	{
 		char *end = s + strlen( s );
@@ -319,7 +363,6 @@ Win32Gamepad::Win32Gamepad()
 	m_radialType = RADIAL_NONE;
 	m_radialButton = 0;
 	m_radialOpenTime = 0;
-	m_radialSticky = FALSE;
 	m_radialHighlight = -1;
 	m_numRadialItems = 0;
 	for( Int i = 0; i < MAX_RADIAL_ITEMS; ++i )
@@ -330,6 +373,13 @@ Win32Gamepad::Win32Gamepad()
 	}
 
 	m_wheelAccum = 0.0f;
+	m_usingGamepad = FALSE;
+	m_numNav = 0;
+	m_navDir = -1;
+	m_navRepeatTime = 0;
+	m_navNextCollect = 0;
+	m_navSignature = 0;
+	m_scrollRepeatTime = 0;
 
 	m_labelString = nullptr;
 	m_hintString = nullptr;
@@ -349,7 +399,7 @@ Win32Gamepad::Win32Gamepad()
 	m_settings.zoomSpeed = 1.0f;
 	m_settings.rotateSpeed = 1.0f;
 	m_settings.invertZoom = FALSE;
-	m_settings.centeredCursor = FALSE;
+	m_settings.centeredCursor = TRUE;
 	m_settings.rumble = TRUE;
 	m_settings.holdTimeMs = 220;
 	m_settings.paintRadiusMin = 0.04f;
@@ -668,7 +718,8 @@ void Win32Gamepad::syncCursorWithMouse( Bool stickActive )
 
 	if( !stickActive && ( abs( io->pos.x - m_lastSentX ) > 1 || abs( io->pos.y - m_lastSentY ) > 1 ) )
 	{
-		// the real mouse moved
+		// the real mouse moved, it is the active pointing device again
+		m_usingGamepad = FALSE;
 		m_cursorX = (Real)io->pos.x;
 		m_cursorY = (Real)io->pos.y;
 		m_lastSentX = io->pos.x;
@@ -752,6 +803,7 @@ void Win32Gamepad::update()
 	if( !m_connected || TheWin32Mouse == nullptr || TheMouse == nullptr || TheDisplay == nullptr )
 	{
 		releaseEverything();
+		m_usingGamepad = FALSE;
 		return;
 	}
 
@@ -762,6 +814,10 @@ void Win32Gamepad::update()
 		m_cursorValid = FALSE;
 		return;
 	}
+
+	// any input on the controller makes it the active pointing device (until the real mouse moves)
+	if( m_buttons != 0 || m_lx != 0.0f || m_ly != 0.0f || m_rx != 0.0f || m_ry != 0.0f || m_ltDown || m_rtDown )
+		m_usingGamepad = TRUE;
 
 	const Bool inGame = isInGame();
 	const Bool playing = inGame && !isMenuMode();
@@ -775,8 +831,12 @@ void Win32Gamepad::update()
 		m_yPhase = PHASE_IDLE;
 	}
 
-	const Bool stickActive = ( m_lx != 0.0f || m_ly != 0.0f ) || ( playing && m_settings.centeredCursor );
-	syncCursorWithMouse( stickActive );
+	Bool gamepadDrivesCursor;
+	if( playing )
+		gamepadDrivesCursor = ( m_lx != 0.0f || m_ly != 0.0f ) || ( m_settings.centeredCursor && m_usingGamepad );
+	else
+		gamepadDrivesCursor = ( m_rx != 0.0f || m_ry != 0.0f );
+	syncCursorWithMouse( gamepadDrivesCursor );
 
 	updateModifiers( playing );
 
@@ -786,13 +846,20 @@ void Win32Gamepad::update()
 		return;
 	}
 
-	updateCursorAndCamera( dt, playing );
-	updateLeftButton( now, dt, playing );
-	updateButtons( now, playing );
+	if( playing )
+	{
+		updateCursorAndCamera( dt );
+		updateLeftButton( now, dt, TRUE );
+		updateButtons( now );
+	}
+	else
+	{
+		updateMenu( now, dt );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
-void Win32Gamepad::updateCursorAndCamera( Real dt, Bool playing )
+void Win32Gamepad::updateCursorAndCamera( Real dt )
 {
 	const Real width = (Real)TheDisplay->getWidth();
 	const Real height = (Real)TheDisplay->getHeight();
@@ -811,17 +878,33 @@ void Win32Gamepad::updateCursorAndCamera( Real dt, Bool playing )
 	if( m_fullDeflectionTime > 0.35f )
 		boost = 1.0f + ( m_settings.cursorBoost - 1.0f ) * clampReal( ( m_fullDeflectionTime - 0.35f ) / 0.5f, 0.0f, 1.0f );
 
-	// only touch the cursor when the gamepad moves it, so a real mouse keeps working normally
-	// (e.g. mouse edge scrolling while a controller is plugged in)
+	// only touch the cursor when the gamepad drives it, so a real mouse keeps working normally
 	Bool cursorMoved = FALSE;
 
-	if( playing && m_settings.centeredCursor )
+	if( m_settings.centeredCursor )
 	{
-		// cursor stays in the middle of the screen, left stick moves the camera
-		m_cursorX = width * 0.5f;
-		m_cursorY = height * 0.5f;
-		panCamera( lx * boost, -ly * boost, dt );
-		cursorMoved = TRUE;
+		if( m_usingGamepad )
+		{
+			// the reticle stays in the middle of the screen, the left stick moves the camera
+			m_cursorX = width * 0.5f;
+			m_cursorY = height * 0.5f;
+			cursorMoved = TRUE;
+
+			if( mag > 0.0f )
+			{
+				// slow the camera down while the reticle is over a unit, so it is easy to stop on one
+				Real scale = 1.0f;
+				if( m_settings.magnetism > 0.0f )
+				{
+					ICoord2D pos;
+					pos.x = (Int)m_cursorX;
+					pos.y = (Int)m_cursorY;
+					if( TheTacticalView->pickDrawable( &pos, FALSE, PICK_TYPE_SELECTABLE ) )
+						scale = 1.0f - 0.55f * m_settings.magnetism;
+				}
+				panCamera( lx * boost * scale, -ly * boost * scale, dt );
+			}
+		}
 	}
 	else if( mag > 0.0f )
 	{
@@ -829,7 +912,7 @@ void Win32Gamepad::updateCursorAndCamera( Real dt, Bool playing )
 		Drawable *hover = nullptr;
 
 		// "magnetism": slow down over units so they are easy to pick
-		if( playing && m_settings.magnetism > 0.0f && !isCursorOverGUI() )
+		if( m_settings.magnetism > 0.0f && !isCursorOverGUI() )
 		{
 			ICoord2D pos;
 			pos.x = m_lastSentX;
@@ -843,33 +926,30 @@ void Win32Gamepad::updateCursorAndCamera( Real dt, Bool playing )
 		Real newX = m_cursorX + lx * speed * dt;
 		Real newY = m_cursorY - ly * speed * dt;
 
-		if( playing )
-		{
-			// pushing against the screen edge pans the camera
-			const Real margin = 4.0f;
-			Real panX = 0.0f;
-			Real panY = 0.0f;
-			if( ( newX <= margin && lx < 0.0f ) || ( newX >= width - 1.0f - margin && lx > 0.0f ) )
-				panX = lx;
-			if( ( newY <= margin && ly > 0.0f ) || ( newY >= height - 1.0f - margin && ly < 0.0f ) )
-				panY = -ly;
-			if( panX != 0.0f || panY != 0.0f )
-				panCamera( panX * boost, panY * boost, dt );
+		// pushing against the screen edge pans the camera
+		const Real margin = 4.0f;
+		Real panX = 0.0f;
+		Real panY = 0.0f;
+		if( ( newX <= margin && lx < 0.0f ) || ( newX >= width - 1.0f - margin && lx > 0.0f ) )
+			panX = lx;
+		if( ( newY <= margin && ly > 0.0f ) || ( newY >= height - 1.0f - margin && ly < 0.0f ) )
+			panY = -ly;
+		if( panX != 0.0f || panY != 0.0f )
+			panCamera( panX * boost, panY * boost, dt );
 
-			// gentle pull towards the unit under the cursor while the stick moves slowly
-			if( hover && mag < 0.35f )
+		// gentle pull towards the unit under the cursor while the stick moves slowly
+		if( hover && mag < 0.35f )
+		{
+			ICoord2D screen;
+			if( TheTacticalView->worldToScreen( hover->getPosition(), &screen ) )
 			{
-				ICoord2D screen;
-				if( TheTacticalView->worldToScreen( hover->getPosition(), &screen ) )
+				Real dx = (Real)screen.x - newX;
+				Real dy = (Real)screen.y - newY;
+				if( dx * dx + dy * dy < 48.0f * 48.0f )
 				{
-					Real dx = (Real)screen.x - newX;
-					Real dy = (Real)screen.y - newY;
-					if( dx * dx + dy * dy < 48.0f * 48.0f )
-					{
-						Real k = clampReal( dt * 4.0f * m_settings.magnetism, 0.0f, 1.0f );
-						newX += dx * k;
-						newY += dy * k;
-					}
+					Real k = clampReal( dt * 4.0f * m_settings.magnetism, 0.0f, 1.0f );
+					newX += dx * k;
+					newY += dy * k;
 				}
 			}
 		}
@@ -881,44 +961,25 @@ void Win32Gamepad::updateCursorAndCamera( Real dt, Bool playing )
 
 	if( cursorMoved )
 	{
-		clampCursor( playing );
+		clampCursor( TRUE );
 		moveCursorTo( (Int)( m_cursorX + 0.5f ), (Int)( m_cursorY + 0.5f ) );
 	}
 
-	if( playing )
+	// right stick: zoom (up/down) and rotate (left/right).
+	// With the free cursor the right stick pans instead, and zooms/rotates with LT held.
+	if( m_settings.centeredCursor || m_ltDown )
 	{
-		if( m_ltDown )
-		{
-			// LT + right stick: zoom and rotate
-			Real zoom = m_settings.invertZoom ? m_ry : -m_ry;
-			if( zoom != 0.0f )
-				TheTacticalView->userZoom( zoom * 45.0f * m_settings.zoomSpeed * dt );
-			if( m_rx != 0.0f )
-				TheTacticalView->userSetAngle( TheTacticalView->getAngle() + m_rx * 1.8f * m_settings.rotateSpeed * dt );
-		}
-		else if( m_rx != 0.0f || m_ry != 0.0f )
-		{
-			Real rx, ry;
-			curveStick( m_rx, m_ry, 1.5f, rx, ry );
-			panCamera( rx, -ry, dt );
-		}
+		Real zoom = m_settings.invertZoom ? m_ry : -m_ry;
+		if( zoom != 0.0f )
+			TheTacticalView->userZoom( zoom * 45.0f * m_settings.zoomSpeed * dt );
+		if( m_rx != 0.0f )
+			TheTacticalView->userSetAngle( TheTacticalView->getAngle() + m_rx * 1.8f * m_settings.rotateSpeed * dt );
 	}
-	else
+	else if( m_rx != 0.0f || m_ry != 0.0f )
 	{
-		// menus: right stick up/down scrolls lists like a mouse wheel
-		m_wheelAccum += m_ry * dt * 10.0f;
-		while( m_wheelAccum >= 1.0f )
-		{
-			sendMouseWheel( MOUSE_WHEEL_DELTA );
-			m_wheelAccum -= 1.0f;
-		}
-		while( m_wheelAccum <= -1.0f )
-		{
-			sendMouseWheel( -MOUSE_WHEEL_DELTA );
-			m_wheelAccum += 1.0f;
-		}
-		if( m_ry == 0.0f )
-			m_wheelAccum = 0.0f;
+		Real rx, ry;
+		curveStick( m_rx, m_ry, 1.5f, rx, ry );
+		panCamera( rx, -ry, dt );
 	}
 }
 
@@ -940,11 +1001,11 @@ void Win32Gamepad::panCamera( Real dx, Real dy, Real dt )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** LT = shift (add to selection), RT = ctrl (force attack), same messages as the keyboard */
+/** LT = shift (add to selection), RB = ctrl (force attack), same messages as the keyboard */
 void Win32Gamepad::updateModifiers( Bool playing )
 {
 	const Bool wantPrefer = playing && m_ltDown;
-	const Bool wantForce = playing && m_rtDown;
+	const Bool wantForce = playing && isDown( PAD_RIGHT_SHOULDER );
 
 	if( wantPrefer != m_preferSelectionSent )
 	{
@@ -1050,7 +1111,7 @@ void Win32Gamepad::updateLeftButton( UnsignedInt now, Real dt, Bool playing )
 }
 
 //-------------------------------------------------------------------------------------------------
-void Win32Gamepad::updateButtons( UnsignedInt now, Bool playing )
+void Win32Gamepad::updateButtons( UnsignedInt now )
 {
 	// B: right click (cancel, deselect)
 	if( wasPressed( PAD_B ) )
@@ -1066,20 +1127,6 @@ void Win32Gamepad::updateButtons( UnsignedInt now, Bool playing )
 			sendMouseEvent( WM_RBUTTONDOWN );
 			sendMouseEvent( WM_RBUTTONUP );
 		}
-	}
-
-	if( !playing )
-	{
-		// menus: d-pad up/down scroll like the mouse wheel
-		if( wasPressed( PAD_DPAD_UP ) )
-			sendMouseWheel( MOUSE_WHEEL_DELTA );
-		if( wasPressed( PAD_DPAD_DOWN ) )
-			sendMouseWheel( -MOUSE_WHEEL_DELTA );
-
-		// start toggles the in game options menu off again
-		if( wasPressed( PAD_START ) && isInGame() )
-			appendMeta( GameMessage::MSG_META_OPTIONS );
-		return;
 	}
 
 	// X: attack move
@@ -1108,10 +1155,10 @@ void Win32Gamepad::updateButtons( UnsignedInt now, Bool playing )
 		m_yPhase = PHASE_IDLE;
 	}
 
-	// radial menus
-	if( wasPressed( PAD_RIGHT_SHOULDER ) )
+	// radial menus, held: RT = command wheel, LB = generals powers
+	if( m_rtDown && !m_prevRtDown )
 	{
-		openRadial( RADIAL_COMMANDS, PAD_RIGHT_SHOULDER, now );
+		openRadial( RADIAL_COMMANDS, 0, now );
 		return;
 	}
 	if( wasPressed( PAD_LEFT_SHOULDER ) )
@@ -1120,7 +1167,7 @@ void Win32Gamepad::updateButtons( UnsignedInt now, Bool playing )
 		return;
 	}
 
-	// d-pad: control groups 1-4
+	// d-pad: control groups 1-4 (RB held = assign, LT held = add)
 	static const WORD dpadButtons[ 4 ] = { PAD_DPAD_UP, PAD_DPAD_RIGHT, PAD_DPAD_DOWN, PAD_DPAD_LEFT };
 	for( Int i = 0; i < 4; ++i )
 	{
@@ -1129,7 +1176,7 @@ void Win32Gamepad::updateButtons( UnsignedInt now, Bool playing )
 
 		const Int group = i + 1;
 		GameMessage::Type type;
-		if( m_rtDown )
+		if( isDown( PAD_RIGHT_SHOULDER ) )
 		{
 			type = (GameMessage::Type)( GameMessage::MSG_META_CREATE_TEAM0 + group );
 			setRumble( 0.25f, 0.25f, 100 );
@@ -1157,6 +1204,305 @@ void Win32Gamepad::updateButtons( UnsignedInt now, Bool playing )
 		else
 			centerOnSelection();
 	}
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Menus: jump between buttons with the left stick / d-pad
+///////////////////////////////////////////////////////////////////////////////
+
+//-------------------------------------------------------------------------------------------------
+void Win32Gamepad::updateMenu( UnsignedInt now, Real dt )
+{
+	const Real height = (Real)TheDisplay->getHeight();
+
+	// keep the list of buttons fresh, and put the cursor on a button when a new screen opens
+	if( (Int)( now - m_navNextCollect ) >= 0 )
+	{
+		m_navNextCollect = now + 250;
+		collectNavTargets();
+
+		UnsignedInt signature = (UnsignedInt)m_numNav;
+		for( Int i = 0; i < m_numNav; ++i )
+			signature = signature * 31u + (UnsignedInt)(size_t)m_nav[ i ].window;
+
+		if( signature != m_navSignature )
+		{
+			m_navSignature = signature;
+			if( m_usingGamepad && m_numNav > 0 && findNavTargetUnderCursor() < 0 )
+				snapToFirstNavTarget();
+		}
+	}
+
+	// left stick / d-pad: jump to the next button in that direction, repeats while held
+	Int dir = -1;
+	if( isDown( PAD_DPAD_UP ) )					dir = 0;
+	else if( isDown( PAD_DPAD_RIGHT ) )	dir = 1;
+	else if( isDown( PAD_DPAD_DOWN ) )	dir = 2;
+	else if( isDown( PAD_DPAD_LEFT ) )	dir = 3;
+	else if( m_lx * m_lx + m_ly * m_ly > 0.6f * 0.6f )
+	{
+		if( fabs( m_lx ) > fabs( m_ly ) )
+			dir = ( m_lx > 0.0f ) ? 1 : 3;
+		else
+			dir = ( m_ly > 0.0f ) ? 0 : 2;
+	}
+
+	if( dir != m_navDir )
+	{
+		m_navDir = dir;
+		if( dir >= 0 )
+		{
+			navigateMenu( dir );
+			m_navRepeatTime = now + 380;
+		}
+	}
+	else if( dir >= 0 && (Int)( now - m_navRepeatTime ) >= 0 )
+	{
+		navigateMenu( dir );
+		m_navRepeatTime = now + 140;
+	}
+
+	// right stick: free cursor (sliders, list entries, map previews, ...)
+	if( m_rx != 0.0f || m_ry != 0.0f )
+	{
+		Real rx, ry;
+		curveStick( m_rx, m_ry, m_settings.cursorCurve, rx, ry );
+		const Real speed = m_settings.cursorSpeed * height * 0.8f;
+		m_cursorX += rx * speed * dt;
+		m_cursorY -= ry * speed * dt;
+		clampCursor( FALSE );
+		moveCursorTo( (Int)( m_cursorX + 0.5f ), (Int)( m_cursorY + 0.5f ) );
+	}
+
+	// A: left mouse button (held = held, so sliders can be dragged with the right stick)
+	if( wasPressed( PAD_A ) )
+		m_navNextCollect = now + 200;
+	updateLeftButton( now, dt, FALSE );
+
+	// B: back / cancel
+	if( wasPressed( PAD_B ) )
+	{
+		GameWindow *back = findBackButton();
+		if( back )
+		{
+			clickButtonWindow( back );
+			setRumble( 0.1f, 0.1f, 40 );
+		}
+		else
+		{
+			sendMouseEvent( WM_RBUTTONDOWN );
+			sendMouseEvent( WM_RBUTTONUP );
+		}
+		m_navNextCollect = now + 200;
+	}
+
+	// LT / RT: scroll lists like a mouse wheel
+	Int scroll = 0;
+	if( m_ltDown )
+		scroll = 1;
+	else if( m_rtDown )
+		scroll = -1;
+	if( scroll != 0 )
+	{
+		const Bool first = ( scroll > 0 ) ? !m_prevLtDown : !m_prevRtDown;
+		if( first || (Int)( now - m_scrollRepeatTime ) >= 0 )
+		{
+			sendMouseWheel( scroll * MOUSE_WHEEL_DELTA );
+			m_scrollRepeatTime = now + ( first ? 350 : 90 );
+		}
+	}
+
+	// start toggles the in game options menu off again
+	if( wasPressed( PAD_START ) && isInGame() )
+		appendMeta( GameMessage::MSG_META_OPTIONS );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Gather every visible, enabled, clickable control that is not covered by another window */
+void Win32Gamepad::collectNavTargets()
+{
+	m_numNav = 0;
+	if( TheWindowManager == nullptr )
+		return;
+
+	for( GameWindow *window = TheWindowManager->winGetWindowList(); window; window = window->winGetNext() )
+		visitNavWindow( window );
+}
+
+//-------------------------------------------------------------------------------------------------
+void Win32Gamepad::visitNavWindow( GameWindow *window )
+{
+	if( window->winIsHidden() )
+		return;
+
+	const UnsignedInt navStyles = GWS_PUSH_BUTTON | GWS_RADIO_BUTTON | GWS_CHECK_BOX | GWS_HORZ_SLIDER |
+		GWS_SCROLL_LISTBOX | GWS_COMBO_BOX | GWS_ENTRY_FIELD;
+
+	if( window->winGetStyle() & navStyles )
+	{
+		if( m_numNav < MAX_NAV_TARGETS && window->winGetEnabled() )
+		{
+			Int x = 0, y = 0, w = 0, h = 0;
+			window->winGetScreenPosition( &x, &y );
+			window->winGetSize( &w, &h );
+			const Int cx = x + w / 2;
+			const Int cy = y + h / 2;
+			if( w > 4 && h > 4 && cx >= 0 && cy >= 0 && cx < TheDisplay->getWidth() && cy < TheDisplay->getHeight() )
+			{
+				// only if this control is really the one you would click there (not covered, modal dialogs respected)
+				Bool onTop = FALSE;
+				for( GameWindow *under = TheWindowManager->getWindowUnderCursor( cx, cy ); under; under = under->winGetParent() )
+				{
+					if( under == window )
+					{
+						onTop = TRUE;
+						break;
+					}
+				}
+				if( onTop )
+				{
+					NavTarget &target = m_nav[ m_numNav++ ];
+					target.window = window;
+					target.x = x;
+					target.y = y;
+					target.width = w;
+					target.height = h;
+				}
+			}
+		}
+		return;	// the parts of a gadget (scroll bar buttons, ...) are not targets of their own
+	}
+
+	for( GameWindow *child = window->winGetChild(); child; child = child->winGetNext() )
+		visitNavWindow( child );
+}
+
+//-------------------------------------------------------------------------------------------------
+Int Win32Gamepad::findNavTargetUnderCursor() const
+{
+	for( Int i = 0; i < m_numNav; ++i )
+	{
+		const NavTarget &t = m_nav[ i ];
+		if( m_lastSentX >= t.x && m_lastSentX < t.x + t.width && m_lastSentY >= t.y && m_lastSentY < t.y + t.height )
+			return i;
+	}
+	return -1;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Win32Gamepad::moveCursorToNavTarget( Int index )
+{
+	if( index < 0 || index >= m_numNav )
+		return;
+	const NavTarget &t = m_nav[ index ];
+	m_cursorX = (Real)( t.x + t.width / 2 );
+	m_cursorY = (Real)( t.y + t.height / 2 );
+	moveCursorTo( t.x + t.width / 2, t.y + t.height / 2 );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** New screen: start on the top most (then left most) control */
+void Win32Gamepad::snapToFirstNavTarget()
+{
+	Int best = -1;
+	for( Int i = 0; i < m_numNav; ++i )
+	{
+		if( best < 0 || m_nav[ i ].y < m_nav[ best ].y - 4 ||
+				( abs( m_nav[ i ].y - m_nav[ best ].y ) <= 4 && m_nav[ i ].x < m_nav[ best ].x ) )
+			best = i;
+	}
+	moveCursorToNavTarget( best );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** dir: 0 = up, 1 = right, 2 = down, 3 = left */
+void Win32Gamepad::navigateMenu( Int dir )
+{
+	static const Real dirX[ 4 ] = { 0.0f, 1.0f, 0.0f, -1.0f };
+	static const Real dirY[ 4 ] = { -1.0f, 0.0f, 1.0f, 0.0f };
+
+	collectNavTargets();
+	if( m_numNav == 0 )
+		return;
+
+	const Int current = findNavTargetUnderCursor();
+	Real originX = (Real)m_lastSentX;
+	Real originY = (Real)m_lastSentY;
+	if( current >= 0 )
+	{
+		originX = (Real)( m_nav[ current ].x + m_nav[ current ].width / 2 );
+		originY = (Real)( m_nav[ current ].y + m_nav[ current ].height / 2 );
+	}
+
+	Int best = -1;
+	Real bestScore = 1.0e9f;
+	for( Int i = 0; i < m_numNav; ++i )
+	{
+		if( i == current )
+			continue;
+		const Real vx = (Real)( m_nav[ i ].x + m_nav[ i ].width / 2 ) - originX;
+		const Real vy = (Real)( m_nav[ i ].y + m_nav[ i ].height / 2 ) - originY;
+		const Real along = vx * dirX[ dir ] + vy * dirY[ dir ];
+		if( along < 6.0f )
+			continue;
+		const Real across = (Real)fabs( vx * dirY[ dir ] - vy * dirX[ dir ] );
+		if( across > along * 1.8f + 20.0f )
+			continue;
+		const Real score = along + across * 2.5f;
+		if( score < bestScore )
+		{
+			bestScore = score;
+			best = i;
+		}
+	}
+
+	// cursor somewhere in the open: go to the nearest control
+	if( best < 0 && current < 0 )
+	{
+		for( Int j = 0; j < m_numNav; ++j )
+		{
+			const Real vx = (Real)( m_nav[ j ].x + m_nav[ j ].width / 2 ) - originX;
+			const Real vy = (Real)( m_nav[ j ].y + m_nav[ j ].height / 2 ) - originY;
+			const Real distSq = vx * vx + vy * vy;
+			if( distSq < bestScore )
+			{
+				bestScore = distSq;
+				best = j;
+			}
+		}
+	}
+
+	if( best >= 0 )
+	{
+		moveCursorToNavTarget( best );
+		setRumble( 0.0f, 0.08f, 25 );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The Back / Cancel button of the screen or dialog that is on top, if there is one */
+GameWindow *Win32Gamepad::findBackButton()
+{
+	static const char *const names[] = { "ButtonBack", "ButtonCancel", "ButtonReturn", "ButtonClose", "ButtonNo" };
+
+	collectNavTargets();
+	for( Int n = 0; n < 5; ++n )
+	{
+		for( Int i = 0; i < m_numNav; ++i )
+		{
+			if( !( m_nav[ i ].window->winGetStyle() & GWS_PUSH_BUTTON ) )
+				continue;
+			const WinInstanceData *data = m_nav[ i ].window->winGetInstanceData();
+			if( data == nullptr || data->m_decoratedNameString.isEmpty() )
+				continue;
+			const char *name = data->m_decoratedNameString.str();
+			const char *colon = strrchr( name, ':' );
+			const char *base = colon ? colon + 1 : name;
+			if( _stricmp( base, names[ n ] ) == 0 )
+				return m_nav[ i ].window;
+		}
+	}
+	return nullptr;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1297,7 +1643,6 @@ void Win32Gamepad::openRadial( RadialType type, WORD button, UnsignedInt now )
 	m_radialType = type;
 	m_radialButton = button;
 	m_radialOpenTime = now;
-	m_radialSticky = FALSE;
 	m_radialHighlight = -1;
 	m_labelWindow = nullptr;
 
@@ -1432,28 +1777,17 @@ void Win32Gamepad::updateRadial( UnsignedInt now )
 		}
 	}
 
-	// hold the shoulder button, point, release = execute. A quick tap keeps the menu open.
-	if( !m_radialSticky && wasReleased( m_radialButton ) )
+	// hold RT / LB, point, release = execute (release without pointing = close)
+	const Bool held = ( m_radialButton == 0 ) ? m_rtDown : isDown( m_radialButton );
+	if( !held )
 	{
-		if( now - m_radialOpenTime < m_settings.holdTimeMs && m_radialHighlight < 0 )
-		{
-			m_radialSticky = TRUE;
-		}
-		else
-		{
-			if( m_radialHighlight >= 0 )
-				executeRadialItem( m_radialHighlight );
-			closeRadial();
-			return;
-		}
-	}
-
-	if( m_radialSticky && wasPressed( m_radialButton ) )
-	{
+		if( m_radialHighlight >= 0 )
+			executeRadialItem( m_radialHighlight );
 		closeRadial();
 		return;
 	}
 
+	// A executes right away, B closes without doing anything
 	if( wasPressed( PAD_A ) )
 	{
 		if( m_radialHighlight >= 0 )
@@ -1471,10 +1805,7 @@ void Win32Gamepad::updateRadial( UnsignedInt now )
 	if( m_radialType == RADIAL_COMMANDS && wasPressed( PAD_X ) )
 		cancelLastQueuedProduction();
 
-	// switch directly to the other wheel
-	const WORD otherButton = ( m_radialButton == PAD_RIGHT_SHOULDER ) ? (WORD)PAD_LEFT_SHOULDER : (WORD)PAD_RIGHT_SHOULDER;
-	if( wasPressed( otherButton ) )
-		openRadial( otherButton == PAD_RIGHT_SHOULDER ? RADIAL_COMMANDS : RADIAL_POWERS, otherButton, now );
+	(void)now;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1538,14 +1869,175 @@ void Win32Gamepad::clickButtonWindow( GameWindow *window )
 //-------------------------------------------------------------------------------------------------
 void Win32Gamepad::draw()
 {
-	if( !m_connected || TheDisplay == nullptr || !isInGame() )
+	if( !m_connected || TheDisplay == nullptr || TheMouse == nullptr )
 		return;
 
-	if( m_aPhase == PHASE_HOLD )
-		drawPaintCircle();
+	const Bool inGame = isInGame();
+	const Bool playing = inGame && !isMenuMode();
 
-	if( m_radialType != RADIAL_NONE )
-		drawRadial();
+	if( playing )
+	{
+		if( m_aPhase == PHASE_HOLD )
+			drawPaintCircle();
+
+		if( m_radialType != RADIAL_NONE )
+		{
+			drawRadial();
+			return;
+		}
+
+		if( m_usingGamepad && TheMouse->getVisibility() )
+			drawReticle();
+	}
+	else if( m_usingGamepad && TheMouse->getVisibility() )
+	{
+		drawMenuPointer();
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+ * Our own cursor. Windows hides its cursor on devices without a mouse (handhelds like the
+ * ROG Ally, touch screens), and the game uses the Windows cursor by default.
+ * The colour follows the cursor the game would show: red = attack, green = move / enter,
+ * blue = select, yellow = special ability, grey with a cross = not possible.
+ */
+void Win32Gamepad::drawReticle()
+{
+	const Real cx = (Real)m_lastSentX;
+	const Real cy = (Real)m_lastSentY;
+	Real scale = (Real)TheDisplay->getHeight() / 720.0f;
+	if( scale < 1.0f )
+		scale = 1.0f;
+
+	Color color = GameMakeColor( 255, 255, 255, 235 );
+	Bool invalid = FALSE;
+	Bool selecting = FALSE;
+	switch( TheMouse->getMouseCursor() )
+	{
+		case Mouse::NONE:
+		case Mouse::NORMAL:
+		case Mouse::ARROW:
+		case Mouse::SCROLL:
+		case Mouse::CROSS:
+		case Mouse::BUILD_PLACEMENT:
+			break;
+
+		case Mouse::ATTACK_OBJECT:
+		case Mouse::FORCE_ATTACK_OBJECT:
+		case Mouse::FORCE_ATTACK_GROUND:
+		case Mouse::ATTACKMOVETO:
+		case Mouse::ENTER_AGGRESSIVELY:
+			color = GameMakeColor( 255, 70, 50, 245 );
+			break;
+
+		case Mouse::MOVETO:
+		case Mouse::ENTER_FRIENDLY:
+		case Mouse::DOCK:
+		case Mouse::GET_REPAIRED:
+		case Mouse::GET_HEALED:
+		case Mouse::DO_REPAIR:
+		case Mouse::RESUME_CONSTRUCTION:
+		case Mouse::SET_RALLY_POINT:
+			color = GameMakeColor( 90, 255, 90, 245 );
+			break;
+
+		case Mouse::SELECTING:
+			color = GameMakeColor( 120, 200, 255, 245 );
+			selecting = TRUE;
+			break;
+
+		case Mouse::GENERIC_INVALID:
+		case Mouse::INVALID_BUILD_PLACEMENT:
+			color = GameMakeColor( 160, 160, 160, 230 );
+			invalid = TRUE;
+			break;
+
+		default:
+			color = GameMakeColor( 255, 210, 60, 245 );	// special abilities (capture, snipe, ...)
+			break;
+	}
+
+	const Color shadow = GameMakeColor( 0, 0, 0, 150 );
+	const Real radius = 11.0f * scale;
+	const Real tickIn = radius + 2.0f * scale;
+	const Real tickOut = radius + 7.0f * scale;
+
+	for( Int pass = 0; pass < 2; ++pass )
+	{
+		const Real o = ( pass == 0 ) ? 1.0f : 0.0f;		// first pass draws a drop shadow
+		const Color c = ( pass == 0 ) ? shadow : color;
+		const Real x = cx + o;
+		const Real y = cy + o;
+
+		drawCircle( x, y, radius, 2.0f, c );
+		TheDisplay->drawLine( (Int)x, (Int)( y - tickOut ), (Int)x, (Int)( y - tickIn ), 2.0f, c );
+		TheDisplay->drawLine( (Int)x, (Int)( y + tickIn ), (Int)x, (Int)( y + tickOut ), 2.0f, c );
+		TheDisplay->drawLine( (Int)( x - tickOut ), (Int)y, (Int)( x - tickIn ), (Int)y, 2.0f, c );
+		TheDisplay->drawLine( (Int)( x + tickIn ), (Int)y, (Int)( x + tickOut ), (Int)y, 2.0f, c );
+		TheDisplay->drawFillRect( (Int)( x - scale ), (Int)( y - scale ), (Int)( 2.0f * scale ) + 1, (Int)( 2.0f * scale ) + 1, c );
+
+		if( invalid )
+		{
+			const Real d = radius * 0.6f;
+			TheDisplay->drawLine( (Int)( x - d ), (Int)( y - d ), (Int)( x + d ), (Int)( y + d ), 2.0f, c );
+			TheDisplay->drawLine( (Int)( x - d ), (Int)( y + d ), (Int)( x + d ), (Int)( y - d ), 2.0f, c );
+		}
+
+		if( selecting )
+		{
+			// corner brackets around the unit under the reticle
+			const Real b = radius + 10.0f * scale;
+			const Real l = 6.0f * scale;
+			TheDisplay->drawLine( (Int)( x - b ), (Int)( y - b ), (Int)( x - b + l ), (Int)( y - b ), 2.0f, c );
+			TheDisplay->drawLine( (Int)( x - b ), (Int)( y - b ), (Int)( x - b ), (Int)( y - b + l ), 2.0f, c );
+			TheDisplay->drawLine( (Int)( x + b ), (Int)( y - b ), (Int)( x + b - l ), (Int)( y - b ), 2.0f, c );
+			TheDisplay->drawLine( (Int)( x + b ), (Int)( y - b ), (Int)( x + b ), (Int)( y - b + l ), 2.0f, c );
+			TheDisplay->drawLine( (Int)( x - b ), (Int)( y + b ), (Int)( x - b + l ), (Int)( y + b ), 2.0f, c );
+			TheDisplay->drawLine( (Int)( x - b ), (Int)( y + b ), (Int)( x - b ), (Int)( y + b - l ), 2.0f, c );
+			TheDisplay->drawLine( (Int)( x + b ), (Int)( y + b ), (Int)( x + b - l ), (Int)( y + b ), 2.0f, c );
+			TheDisplay->drawLine( (Int)( x + b ), (Int)( y + b ), (Int)( x + b ), (Int)( y + b - l ), 2.0f, c );
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Arrow pointer plus a highlight around the focused control, for the menus */
+void Win32Gamepad::drawMenuPointer()
+{
+	// highlight the control the cursor is on
+	const Int focused = findNavTargetUnderCursor();
+	if( focused >= 0 )
+	{
+		const NavTarget &t = m_nav[ focused ];
+		TheDisplay->drawOpenRect( t.x - 3, t.y - 3, t.width + 6, t.height + 6, 2.0f, GameMakeColor( 255, 196, 40, 230 ) );
+	}
+
+	// the game draws its own cursor in its software cursor modes
+	if( TheMouse->getRedrawMode() != Mouse::RM_WINDOWS )
+		return;
+
+	Real scale = (Real)TheDisplay->getHeight() / 720.0f;
+	if( scale < 1.0f )
+		scale = 1.0f;
+	scale *= 1.15f;
+
+	static const Real shapeX[ 7 ] = { 0.0f, 0.0f, 4.5f, 7.5f, 10.5f, 7.5f, 13.0f };
+	static const Real shapeY[ 7 ] = { 0.0f, 18.0f, 14.0f, 21.0f, 19.8f, 13.0f, 13.0f };
+	Real px[ 7 ];
+	Real py[ 7 ];
+	for( Int i = 0; i < 7; ++i )
+	{
+		px[ i ] = (Real)m_lastSentX + shapeX[ i ] * scale;
+		py[ i ] = (Real)m_lastSentY + shapeY[ i ] * scale;
+	}
+
+	fillPolygon( px, py, 7, GameMakeColor( 255, 255, 255, 255 ) );
+	for( Int j = 0; j < 7; ++j )
+	{
+		const Int k = ( j + 1 ) % 7;
+		TheDisplay->drawLine( (Int)px[ j ], (Int)py[ j ], (Int)px[ k ], (Int)py[ k ], 1.5f, GameMakeColor( 0, 0, 0, 255 ) );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
